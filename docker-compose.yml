@@ -1,0 +1,83 @@
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: pid
+      POSTGRES_USER: pid
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pid_secret}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pid"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama
+    ports:
+      - "11435:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    <<: *restart
+
+  ml:
+    build: ./services/ml
+    ports:
+      - "8001:8001"
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      MODEL: mistral:latest
+      PORT: 8001
+    depends_on:
+      - ollama
+    <<: *restart
+
+  audit:
+    build: ./services/audit
+    ports:
+      - "8002:8002"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://pid:${POSTGRES_PASSWORD:-pid_secret}@postgres:5432/pid
+      PORT: 8002
+    depends_on:
+      postgres:
+        condition: service_healthy
+    <<: *restart
+
+  stream:
+    build: ./services/stream
+    ports:
+      - "8003:8003"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://pid:${POSTGRES_PASSWORD:-pid_secret}@postgres:5432/pid
+      PORT: 8003
+    depends_on:
+      postgres:
+        condition: service_healthy
+    <<: *restart
+
+  detection:
+    build: ./services/detection
+    ports:
+      - "8000:8000"
+    environment:
+      ML_SERVICE_URL: http://ml:8001
+      AUDIT_SERVICE_URL: http://audit:8002
+      STREAM_SERVICE_URL: http://stream:8003
+      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-in-production}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-100}
+      PORT: 8000
+      ML_TIMEOUT: "60.0"
+    depends_on:
+      - ml
+      - audit
+      - stream
+    <<: *restart
+
+volumes:
+  postgres_data:
+  ollama_data:
